@@ -1,0 +1,35 @@
+{
+  "mcpServers": {
+    "gosmart-graphite": {
+      "transport": "streamable-http",
+      "url": "http://127.0.0.1:8086/sse?api_key=",
+      "description": "GoSmart.Health GRAPHITE PACS & FHIR Graph Server",
+      "forward_user_jwt": true,
+      "headers": {
+        "X-API-Key": "${GOSMART_GRAPHITE_API_KEY}"
+      },
+      "enabled": true
+    },
+    "gosmart-dictionary": {
+      "transport": "streamable-http",
+      "url": "http://127.0.0.1:8081/mcp",
+      "description": "GoSmart.Health Clinical & DICOM Terminology Dictionary Service",
+      "headers": {
+        "X-API-Key": "${GOSMART_DS_API_KEY}"
+      },
+      "enabled": true
+    },
+    "dicom-py-mock-server": {
+      "transport": "sse",
+      "url": "http://127.0.0.1:8000/sse",
+      "description": "GoSmart DICOM / FHIR Mock Server",
+      "enabled": true
+    },
+    "gosmart-deidentification": {
+      "transport": "streamable-http",
+      "url": "http://127.0.0.1:8089/mcp",
+      "description": "GoSmart DICOM De-Identification Service",
+      "enabled": false
+    }
+  }
+}

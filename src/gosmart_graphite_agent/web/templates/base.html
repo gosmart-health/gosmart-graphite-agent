@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>{% block title %}{{ app_name }}{% endblock %}</title>
+  <script>
+    (function () {
+      try {
+        var saved = window.localStorage.getItem("gosmart_agent_theme");
+        if (saved === "dark" || saved === "light") {
+          document.documentElement.setAttribute("data-theme", saved);
+        }
+      } catch (_e) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="{% block body_class %}{% endblock %}">
+  {% block shell %}
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="/">
+        <span class="brand-badge">GA</span>
+        <span>{{ app_name }}</span>
+      </a>
+      <nav class="nav-links" aria-label="Main Navigation">
+        <a href="/docs">API Docs</a>
+        <button
+          type="button"
+          id="theme-toggle-btn"
+          class="btn btn-secondary btn-sm theme-toggle"
+          title="Toggle light or dark appearance"
+        >Theme</button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container {% block container_class %}{% endblock %}">
+    {% block content %}{% endblock %}
+  </main>
+
+  <footer class="footer">
+    <div class="footer-inner">
+      <span>{{ app_name }} v{{ app_version }} · GoSmart.Health Ecosystem Administration Agent</span>
+      <span class="mono">{{ inference_provider }}/{{ inference_model }}</span>
+    </div>
+  </footer>
+  {% endblock %}
+
+  {% block extra_scripts %}
+  <script>
+    (function () {
+      var btn = document.getElementById("theme-toggle-btn");
+      if (!btn) return;
+      btn.addEventListener("click", function () {
+        var root = document.documentElement;
+        var current = root.getAttribute("data-theme");
+        var isDark = current === "dark" || (!current && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+        var next = isDark ? "light" : "dark";
+        root.setAttribute("data-theme", next);
+        try { window.localStorage.setItem("gosmart_agent_theme", next); } catch (_e) {}
+      });
+    })();
+  </script>
+  {% endblock %}
+</body>
+</html>
