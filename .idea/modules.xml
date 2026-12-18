@@ -2,7 +2,7 @@
 <project version="4">
   <component name="ProjectModuleManager">
     <modules>
-      <module fileurl="file://$PROJECT_DIR$/.idea/gosmart-graphite-agent.iml" filepath="$PROJECT_DIR$/.idea/gosmart-graphite-agent.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/gosmart-graphite-agent@1.iml" filepath="$PROJECT_DIR$/.idea/gosmart-graphite-agent@1.iml" />
     </modules>
   </component>
 </project>
