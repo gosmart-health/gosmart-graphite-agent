@@ -1,0 +1,28 @@
+services:
+  gosmart-graphite-agent:
+    image: imanabu/gosmart-graphite-agent:0.1.0
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    container_name: gosmart-graphite-agent
+    restart: unless-stopped
+    ports:
+      - "${GOSMART_AGENT_PORT:-8087}:8087"
+    env_file:
+      - path: ../.env
+        required: false
+    environment:
+      GOSMART_AGENT_HOST: "0.0.0.0"
+      GOSMART_AGENT_PORT: "8087"
+      GOSMART_AGENT_RELOAD: "false"
+      GOSMART_AGENT_LOG_DIR: "/app/logs"
+    volumes:
+      - gosmart_agent_logs:/app/logs
+      # Optional: mount local MCP server registry files into the container
+      # - ../mcp_servers.json:/app/mcp_servers.json:ro
+      # - ~/.gosmart-health/mcp:/home/gosmart/.gosmart-health/mcp:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+volumes:
+  gosmart_agent_logs:

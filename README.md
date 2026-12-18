@@ -76,6 +76,18 @@ uv run ruff check .
 uv run ruff format --check .
 ```
 
+## Docker
+
+Docker build files, Compose configuration, and multi-arch release scripts live in [`./docker/`](./docker/README.md):
+
+```bash
+# Build for your local architecture
+./docker/release.sh --load
+
+# Run with Docker Compose
+docker compose -f docker/docker-compose.yaml up --build
+```
+
 ## Documentation Site
 
 Product documentation is built with [Zensical](https://zensical.org/) under [`docs/zensical/`](./docs/zensical/README.md):
