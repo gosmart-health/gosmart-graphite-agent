@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}Workspace — {{ app_name }}{% endblock %}
+{% block body_class %}workspace-body{% endblock %}
+
+{% block shell %}
+<div id="ag-workspace-root" class="ag-shell" data-csrf="{{ csrf_token }}">
+  <noscript>
+    <div class="container container-narrow">
+      <div class="card">
+        <h1>JavaScript Required</h1>
+        <p class="muted">Please enable JavaScript to use the interactive GoSmart Graphite Agent workspace.</p>
+      </div>
+    </div>
+  </noscript>
+</div>
+
+<form id="ag-logout-form" method="post" action="/logout" style="display:none;">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+</form>
+
+<dialog id="ag-clear-dialog" class="ag-dialog" aria-labelledby="ag-clear-dialog-title">
+  <form method="dialog" class="ag-dialog-card">
+    <h2 id="ag-clear-dialog-title">Clear Your Conversation History?</h2>
+    <p class="muted">
+      All of your active chat sessions will be removed from your History panel.
+      For compliance and legal auditability, sessions are <strong>soft-deleted</strong> (<code>Action = 'DELETE'</code>)
+      rather than permanently purged.
+    </p>
+    <div class="btn-row ag-dialog-actions">
+      <button type="submit" value="cancel" class="btn btn-secondary">Cancel</button>
+      <button type="submit" value="confirm" class="btn btn-danger">Clear My History</button>
+    </div>
+  </form>
+</dialog>
+
+<script id="ag-bootstrap-data" type="application/json">{{ bootstrap_json | safe }}</script>
+{% endblock %}
+
+{% block extra_scripts %}
+<script src="/static/vendor/mithril.min.js" defer></script>
+<script src="/static/vendor/cytoscape.min.js" defer></script>
+<script src="/static/workspace.js" defer></script>
+{% endblock %}
