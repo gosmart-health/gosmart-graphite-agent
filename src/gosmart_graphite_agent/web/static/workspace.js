@@ -92,6 +92,19 @@
     return null;
   }
 
+  function pickLatestBlockOfType(session, blockType) {
+    if (!session || !Array.isArray(session.messages)) return null;
+    for (var i = session.messages.length - 1; i >= 0; i--) {
+      var blocks = session.messages[i].blocks || [];
+      for (var j = 0; j < blocks.length; j++) {
+        if (blocks[j].block_type === blockType) {
+          return blocks[j];
+        }
+      }
+    }
+    return null;
+  }
+
   syncServerSelection();
   state.activeBlock = pickLatestVisualBlock(state.activeSession);
 
@@ -447,10 +460,10 @@
   function renderVisualStage(effectiveMode) {
     var block = state.activeBlock;
     if (effectiveMode === "graph" && (!block || block.block_type !== "graph")) {
-      block = buildDemoEcosystemGraph();
+      block = pickLatestBlockOfType(state.activeSession, "graph") || buildDemoEcosystemGraph();
     }
     if (effectiveMode === "table" && (!block || block.block_type !== "table")) {
-      block = {
+      block = pickLatestBlockOfType(state.activeSession, "table") || {
         block_type: "table",
         title: "Configured MCP Servers",
         columns: ["Server", "Transport", "Status", "Scope", "Tools", "Endpoint"],
