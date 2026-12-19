@@ -5,6 +5,7 @@ from __future__ import annotations
 import inspect
 import json
 import os
+import re
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, Dict, List, Optional, Tuple, Union
 
@@ -106,10 +107,135 @@ def _preview_payload(payload: Any, max_len: int = 280) -> str:
     return cleaned if len(cleaned) <= max_len else f"{cleaned[: max_len - 1]}…"
 
 
+_MD_SEP_CELL_RE = re.compile(r"^:?-{3,}:?$")
+_MD_HEADING_RE = re.compile(r"^#{1,6}\s+(.+?)\s*#*$")
+_MD_BOLD_LABEL_RE = re.compile(r"^\*\*(.+?)\*\*:?$")
+_MD_FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
+
+
+def _split_markdown_table_row(line: str) -> List[str]:
+    """Split a GFM Markdown table row into stripped cell strings, honoring escaped pipes."""
+    stripped = line.strip()
+    if stripped.startswith("|"):
+        stripped = stripped[1:]
+    if stripped.endswith("|") and not stripped.endswith(r"\|"):
+        stripped = stripped[:-1]
+    cells: List[str] = []
+    current: List[str] = []
+    i = 0
+    while i < len(stripped):
+        ch = stripped[i]
+        if ch == "\\" and i + 1 < len(stripped) and stripped[i + 1] == "|":
+            current.append("|")
+            i += 2
+            continue
+        if ch == "|":
+            cells.append("".join(current).strip())
+            current = []
+        else:
+            current.append(ch)
+        i += 1
+    cells.append("".join(current).strip())
+    return cells
+
+
+def _is_markdown_separator_row(line: str, expected_cols: int) -> bool:
+    """Return True if ``line`` is a valid GFM table alignment/separator row."""
+    if "|" not in line:
+        return False
+    cells = _split_markdown_table_row(line)
+    if len(cells) != expected_cols or expected_cols == 0:
+        return False
+    return all(bool(_MD_SEP_CELL_RE.match(cell)) for cell in cells)
+
+
+def _extract_preceding_table_title(lines: Sequence[str], header_idx: int) -> Optional[str]:
+    """Look up an immediately preceding Markdown heading or bold label line for a table title."""
+    idx = header_idx - 1
+    while idx >= 0 and not lines[idx].strip():
+        if header_idx - idx > 2:
+            return None
+        idx -= 1
+    if idx < 0:
+        return None
+    candidate = lines[idx].strip()
+    heading_match = _MD_HEADING_RE.match(candidate)
+    if heading_match:
+        return heading_match.group(1).strip()
+    bold_match = _MD_BOLD_LABEL_RE.match(candidate)
+    if bold_match:
+        return bold_match.group(1).strip()
+    return None
+
+
+def _parse_markdown_tables(text: str) -> List[Tuple[Optional[str], List[str], List[Dict[str, str]]]]:
+    """Parse GFM Markdown tables from ``text``, ignoring fenced code blocks."""
+    if not text or "|" not in text:
+        return []
+    lines = text.splitlines()
+    tables: List[Tuple[Optional[str], List[str], List[Dict[str, str]]]] = []
+    in_fence = False
+    fence_marker = ""
+    i = 0
+    total = len(lines)
+    while i < total:
+        line = lines[i]
+        fence_match = _MD_FENCE_RE.match(line)
+        if fence_match:
+            marker = fence_match.group(1)
+            if not in_fence:
+                in_fence = True
+                fence_marker = marker[0]
+            elif marker[0] == fence_marker:
+                in_fence = False
+                fence_marker = ""
+            i += 1
+            continue
+        if in_fence:
+            i += 1
+            continue
+        if "|" in line and i + 1 < total:
+            columns = _split_markdown_table_row(line)
+            if columns and any(columns) and _is_markdown_separator_row(lines[i + 1], len(columns)):
+                # Ensure unique non-empty column names while preserving order
+                normalized_cols: List[str] = []
+                seen_cols: Dict[str, int] = {}
+                for col_idx, raw_col in enumerate(columns):
+                    base = raw_col or f"Column {col_idx + 1}"
+                    count = seen_cols.get(base, 0)
+                    seen_cols[base] = count + 1
+                    normalized_cols.append(base if count == 0 else f"{base} ({count + 1})")
+
+                rows: List[Dict[str, str]] = []
+                j = i + 2
+                while j < total:
+                    row_line = lines[j]
+                    if not row_line.strip() or "|" not in row_line:
+                        break
+                    if _MD_FENCE_RE.match(row_line):
+                        break
+                    values = _split_markdown_table_row(row_line)
+                    if len(values) < len(normalized_cols):
+                        values.extend([""] * (len(normalized_cols) - len(values)))
+                    elif len(values) > len(normalized_cols):
+                        values = values[: len(normalized_cols)]
+                    rows.append(dict(zip(normalized_cols, values)))
+                    j += 1
+
+                if rows:
+                    title = _extract_preceding_table_title(lines, i)
+                    tables.append((title, normalized_cols, rows[:100]))
+                i = j
+                continue
+        i += 1
+    return tables
+
+
 def extract_display_blocks(
     tool_results: Sequence[Tuple[MCPToolCallTrace, Any]],
+    reply_text: Optional[str] = None,
 ) -> List[DisplayBlock]:
-    """Convert structured MCP tool outputs into Graph, Table, or JSON DisplayBlocks for the top canvas."""
+    """Convert structured MCP tool outputs (and Markdown tables) into DisplayBlocks for the top canvas."""
     blocks: List[DisplayBlock] = []
     for trace, payload in tool_results:
         if trace.status != "ok" or payload is None:
@@ -177,6 +303,32 @@ def extract_display_blocks(
                     rows=kv_rows,
                 )
             )
+            continue
+
+        # 4. Plain-text / Markdown table returned by an MCP tool
+        if isinstance(payload, str):
+            md_tables = _parse_markdown_tables(payload)
+            for idx, (tbl_title, columns, rows) in enumerate(md_tables):
+                if tbl_title:
+                    block_title = f"{title} — {tbl_title}"
+                elif len(md_tables) > 1:
+                    block_title = f"{title} (Table {idx + 1})"
+                else:
+                    block_title = title
+                blocks.append(DisplayBlock(block_type="table", title=block_title, columns=columns, rows=rows))
+
+    # 5. Fallback: Markdown table in assistant reply_text when no table block was extracted from tool_results
+    if reply_text and not any(b.block_type == "table" for b in blocks):
+        md_tables = _parse_markdown_tables(reply_text)
+        for idx, (tbl_title, columns, rows) in enumerate(md_tables):
+            if tbl_title:
+                block_title = tbl_title
+            elif len(md_tables) > 1:
+                block_title = f"Response Table {idx + 1}"
+            else:
+                block_title = "Response Table"
+            blocks.append(DisplayBlock(block_type="table", title=block_title, columns=columns, rows=rows))
+
     return blocks
 
 
@@ -491,7 +643,7 @@ class AgentChatService:
                 raise ChatProviderError(f"LLM inference failed for {provider}/{raw_model}: {exc}") from exc
 
         # 5. Synthesize structured visual blocks, detect MCP friction, and persist assistant turn
-        blocks = extract_display_blocks(tool_results)
+        blocks = extract_display_blocks(tool_results, reply_text=reply_text)
         effective_mode = resolve_display_mode(request.mode, blocks)
         friction_signals = detect_mcp_friction(
             message=request.message,

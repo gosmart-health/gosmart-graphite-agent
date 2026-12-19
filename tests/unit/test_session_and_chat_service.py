@@ -191,6 +191,172 @@ def test_extract_display_blocks_handles_kv_status_dict() -> None:
     assert len(blocks[0].rows) == 2
 
 
+def test_extract_display_blocks_handles_mcp_markdown_table_payload() -> None:
+    from gosmart_graphite_agent.model.mcp_registry import MCPToolCallTrace
+
+    patient_md = """| Patient ID | Patient Name |
+| :--- | :--- |
+| S99916806 | Hettinger594^Alden634^Frankie174^Mr.^JD |
+| S99948994 | Ebert178^Allen322^Norris589^Mr. |
+| S99930985 | Connelly992^Betsy439^Suellen60^Mrs. |
+| S99940699 | Paucek755^Bobbie849^Zane918^Mr. |
+| S99967353 | Altenwerth646^Brady998^Filiberto722^Mr. |
+| S99993647 | Rippin620^Bruno518^Virgil85^Mr. |
+| S99993452 | Murray856^Carroll471^^Mr. |
+| S99992538 | Roberts511^Damion480^Dorsey40^Mr. |
+| S99917662 | Boehm581^Danna372^Arlena205^Ms. |
+| S99956531 | Zulauf375^Darcy899^Rory188^Mrs. |"""
+
+    trace = MCPToolCallTrace(
+        server_name="gosmart-graphite",
+        tool_name="list_patients",
+        qualified_name="gosmart-graphite__list_patients",
+        status="ok",
+    )
+    blocks = extract_display_blocks([(trace, patient_md)])
+    assert len(blocks) == 1
+    assert blocks[0].block_type == "table"
+    assert blocks[0].title == "gosmart-graphite · list_patients"
+    assert blocks[0].columns == ["Patient ID", "Patient Name"]
+    assert len(blocks[0].rows) == 10
+    assert blocks[0].rows[0] == {
+        "Patient ID": "S99916806",
+        "Patient Name": "Hettinger594^Alden634^Frankie174^Mr.^JD",
+    }
+    assert blocks[0].rows[-1]["Patient ID"] == "S99956531"
+
+
+def test_extract_display_blocks_reply_text_markdown_table_and_fences() -> None:
+    reply = """Here are the available tools:
+
+### gosmart-graphite Tools
+| Tool | Description |
+| --- | --- |
+| list_patients | List recent patients |
+| health_check | Check server health |
+
+Example ignored table inside a fenced code block:
+```markdown
+| Ignored | Col |
+| --- | --- |
+| a | b |
+```
+"""
+    blocks = extract_display_blocks([], reply_text=reply)
+    assert len(blocks) == 1
+    assert blocks[0].block_type == "table"
+    assert blocks[0].title == "gosmart-graphite Tools"
+    assert blocks[0].columns == ["Tool", "Description"]
+    assert len(blocks[0].rows) == 2
+
+
+def test_extract_display_blocks_multiple_tables_and_no_reply_duplication() -> None:
+    from gosmart_graphite_agent.model.mcp_registry import MCPToolCallTrace
+
+    multi_md = """**Table One**
+| A | B |
+| --- | --- |
+| 1 | 2 |
+
+**Table Two**
+| C | D |
+| :--- | ---: |
+| 3 | 4 |
+"""
+    trace = MCPToolCallTrace(
+        server_name="gosmart-graphite",
+        tool_name="summary",
+        qualified_name="gosmart-graphite__summary",
+        status="ok",
+    )
+    blocks = extract_display_blocks([(trace, multi_md)])
+    assert len(blocks) == 2
+    assert blocks[0].title == "gosmart-graphite · summary — Table One"
+    assert blocks[1].title == "gosmart-graphite · summary — Table Two"
+
+    # When tool_results already produced a table block, reply_text Markdown table is not duplicated
+    reply_dup = """| X | Y |
+| --- | --- |
+| 9 | 10 |"""
+    blocks_no_dup = extract_display_blocks([(trace, {"items": [{"col": "val"}]})], reply_text=reply_dup)
+    assert len(blocks_no_dup) == 1
+    assert blocks_no_dup[0].columns == ["col"]
+
+
+def test_agent_chat_service_auto_displays_markdown_table_from_mcp_tool(tmp_path: Path) -> None:
+    mcp_file = tmp_path / "mcp_servers.json"
+    mcp_file.write_text(
+        json.dumps({"mcpServers": {"gosmart-graphite": {"url": "http://127.0.0.1:8086/mcp"}}}),
+        encoding="utf-8",
+    )
+    cfg = Settings(
+        _env_file=None,
+        INFERENCE_PROVIDER="googleai",
+        INFERENCE_MODEL="gemini-3.1-flash-lite",
+        MCP_HOME_DIR=str(tmp_path / "no_home"),
+        MCP_LOCAL_DIR=str(tmp_path / "no_local"),
+        MCP_CONFIG_PATH=str(mcp_file),
+    )
+
+    def _discover(server: MCPServerConfig, _timeout: float, _jwt: str | None) -> MCPServerStatus:
+        return MCPServerStatus(
+            name=server.name,
+            transport=server.transport,
+            enabled=True,
+            status="CONNECTED",
+            endpoint=server.endpoint_label,
+            tool_count=1,
+            tools=[
+                MCPToolDescriptor(
+                    qualified_name="gosmart-graphite__list_patients",
+                    server_name="gosmart-graphite",
+                    tool_name="list_patients",
+                    description="List recent patients",
+                ),
+            ],
+        )
+
+    patient_md = """| Patient ID | Patient Name |
+| :--- | :--- |
+| S99916806 | Hettinger594^Alden634^Frankie174^Mr.^JD |
+| S99948994 | Ebert178^Allen322^Norris589^Mr. |"""
+
+    def _call(
+        _server: MCPServerConfig,
+        _tool_name: str,
+        _args: Dict[str, Any],
+        _timeout: float,
+        _jwt: str | None,
+    ) -> Dict[str, Any]:
+        return {"ok": True, "duration_ms": 5.0, "payload": patient_md}
+
+    registry = MCPRegistryService(settings=cfg, discover_fn=_discover, call_fn=_call)
+    asyncio.run(registry.refresh_all())
+    sessions = SessionService(settings=cfg, use_memory_fallback=True)
+
+    async def _fake_generate(_system: str, _prompt: str, _tools, exec_tool) -> str:
+        res = await exec_tool("gosmart-graphite", "list_patients", {"limit": 2})
+        return f"Found 2 recent patients:\n\n{res}"
+
+    chat_svc = AgentChatService(
+        settings=cfg,
+        mcp_registry=registry,
+        sessions=sessions,
+        generate_fn=_fake_generate,
+    )
+    resp = asyncio.run(
+        chat_svc.chat(
+            ChatTurnRequest(message="list 10 recent patients", mode="auto"),
+            user={"id": "u-admin", "primary_email": "admin@gosmart.health", "display_name": "Admin"},
+        )
+    )
+    assert resp.mode == "split"
+    assert len(resp.blocks) == 1
+    assert resp.blocks[0].block_type == "table"
+    assert resp.blocks[0].columns == ["Patient ID", "Patient Name"]
+    assert len(resp.blocks[0].rows) == 2
+
+
 def test_system_prompt_mcp_first_default_and_env_overrides() -> None:
     default_svc = AgentChatService(settings=Settings(_env_file=None))
     default_prompt = default_svc.resolve_system_prompt()
