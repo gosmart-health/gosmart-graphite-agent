@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 MCPTransportType = Literal["streamable-http", "sse", "stdio"]
 MCPHealthStatus = Literal["CONNECTED", "UNREACHABLE", "DISABLED", "UNKNOWN"]
 MCPConfigScope = Literal["home", "local"]
+MCPResultFormat = Literal["plain", "markdown", "json"]
 
 
 class MCPServerConfig(BaseModel):
@@ -77,6 +78,10 @@ class MCPToolCallTrace(BaseModel):
     status: Literal["ok", "error"] = "ok"
     duration_ms: float = 0.0
     result_preview: Optional[str] = None
+    result_format: Optional[MCPResultFormat] = Field(
+        default=None,
+        description="Detected output format hint ('plain', 'markdown', or 'json') for rendering tool trace previews",
+    )
     error: Optional[str] = None
 
 
@@ -95,6 +100,7 @@ __all__ = [
     "MCPTransportType",
     "MCPHealthStatus",
     "MCPConfigScope",
+    "MCPResultFormat",
     "MCPServerConfig",
     "MCPToolDescriptor",
     "MCPServerStatus",

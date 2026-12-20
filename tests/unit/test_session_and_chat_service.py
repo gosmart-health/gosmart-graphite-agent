@@ -470,3 +470,150 @@ def test_record_feedback_enforces_per_user_isolation() -> None:
     assert saved is not None
     assert saved.category == "missing_mcp_tool"
     assert saved.rating == "down"
+
+
+def test_markdown_detection_preview_preservation_and_text_blocks() -> None:
+    from gosmart_graphite_agent.model.mcp_registry import MCPToolCallTrace
+    from gosmart_graphite_agent.service.chat_service import (
+        _preview_payload,
+        looks_like_markdown,
+        resolve_display_mode,
+    )
+    from gosmart_graphite_agent.service.session_service import _safe_parse_tool_calls
+
+    # Detection positives
+    assert looks_like_markdown("# Diagnostics\nAll services healthy.")
+    assert looks_like_markdown("- Graphite: ok\n- Dictionary: ok")
+    assert looks_like_markdown('```json\n{"ok": true}\n```')
+    assert looks_like_markdown("See [GoSmart Docs](https://gosmart.health/docs)")
+
+    # Detection negatives (plain strings & JSON payloads)
+    assert not looks_like_markdown("")
+    assert not looks_like_markdown("HEALTHY")
+    assert not looks_like_markdown('{"overall_status": "HEALTHY", "items": [1, 2]}')
+
+    # Preview preserves Markdown newlines and handles long strings cleanly
+    md_report = "# Status\r\n\r\n- Item A: ok\r\n- Item B: ok"
+    preview = _preview_payload(md_report)
+    assert "\n" in preview
+    assert "\r" not in preview
+    assert preview.startswith("# Status\n\n- Item A: ok")
+
+    long_md = ("- line entry\n" * 300).strip()
+    truncated = _preview_payload(long_md)
+    assert len(truncated) == 2000
+    assert truncated.endswith("…")
+    assert "\n" in truncated
+
+    # Non-table Markdown string MCP output -> DisplayBlock(block_type="text"), auto mode stays "text" (chip)
+    trace = MCPToolCallTrace(
+        server_name="gosmart-graphite",
+        tool_name="diagnostics",
+        qualified_name="gosmart-graphite__diagnostics",
+        status="ok",
+    )
+    blocks = extract_display_blocks([(trace, md_report)])
+    assert len(blocks) == 1
+    assert blocks[0].block_type == "text"
+    assert blocks[0].title == "gosmart-graphite · diagnostics"
+    assert blocks[0].text == "# Status\n\n- Item A: ok\n- Item B: ok"
+    assert resolve_display_mode("auto", blocks) == "text"
+
+    # JSON-wrapped Markdown payload -> DisplayBlock(block_type="text") instead of 2-column KV table
+    wrapped_blocks = extract_display_blocks(
+        [(trace, {"title": "Daily Summary", "markdown": "## Summary\n\n- All checks passed"})]
+    )
+    assert len(wrapped_blocks) == 1
+    assert wrapped_blocks[0].block_type == "text"
+    assert wrapped_blocks[0].title == "gosmart-graphite · diagnostics — Daily Summary"
+    assert wrapped_blocks[0].text == "## Summary\n\n- All checks passed"
+
+    # Backward compatibility: legacy tool_calls_json without result_format deserializes cleanly
+    legacy_json = json.dumps(
+        [
+            {
+                "server_name": "gosmart-graphite",
+                "tool_name": "health_check",
+                "qualified_name": "gosmart-graphite__health_check",
+                "status": "ok",
+                "result_preview": "ok",
+            }
+        ]
+    )
+    parsed_traces = _safe_parse_tool_calls(legacy_json)
+    assert len(parsed_traces) == 1
+    assert parsed_traces[0].result_format is None
+
+
+def test_agent_chat_service_propagates_markdown_result_format(tmp_path: Path) -> None:
+    mcp_file = tmp_path / "mcp_servers.json"
+    mcp_file.write_text(
+        json.dumps({"mcpServers": {"gosmart-graphite": {"url": "http://127.0.0.1:8086/mcp"}}}),
+        encoding="utf-8",
+    )
+    cfg = Settings(
+        _env_file=None,
+        INFERENCE_PROVIDER="googleai",
+        INFERENCE_MODEL="gemini-3.1-flash-lite",
+        MCP_HOME_DIR=str(tmp_path / "no_home"),
+        MCP_LOCAL_DIR=str(tmp_path / "no_local"),
+        MCP_CONFIG_PATH=str(mcp_file),
+    )
+
+    def _discover(server: MCPServerConfig, _timeout: float, _jwt: str | None) -> MCPServerStatus:
+        return MCPServerStatus(
+            name=server.name,
+            transport=server.transport,
+            enabled=True,
+            status="CONNECTED",
+            endpoint=server.endpoint_label,
+            tool_count=1,
+            tools=[
+                MCPToolDescriptor(
+                    qualified_name="gosmart-graphite__report",
+                    server_name="gosmart-graphite",
+                    tool_name="report",
+                    description="Return Markdown report",
+                )
+            ],
+        )
+
+    md_doc = "# System Report\n\n- PACS: **Healthy**\n- Storage: `82% free`"
+
+    def _call(
+        _server: MCPServerConfig,
+        _tool_name: str,
+        _args: Dict[str, Any],
+        _timeout: float,
+        _jwt: str | None,
+    ) -> Dict[str, Any]:
+        return {"ok": True, "duration_ms": 4.2, "payload": {"markdown": md_doc}, "result_format": "json"}
+
+    registry = MCPRegistryService(settings=cfg, discover_fn=_discover, call_fn=_call)
+    asyncio.run(registry.refresh_all())
+    sessions = SessionService(settings=cfg, use_memory_fallback=True)
+
+    async def _fake_generate(_system: str, _prompt: str, _tools, exec_tool) -> str:
+        await exec_tool("gosmart-graphite", "report", {})
+        return md_doc
+
+    chat_svc = AgentChatService(
+        settings=cfg,
+        mcp_registry=registry,
+        sessions=sessions,
+        generate_fn=_fake_generate,
+    )
+    resp = asyncio.run(
+        chat_svc.chat(
+            ChatTurnRequest(message="generate system report", mode="auto"),
+            user={"id": "u-admin", "primary_email": "admin@gosmart.health", "display_name": "Admin"},
+        )
+    )
+    # Non-table Markdown stays a clickable TEXT chip in auto mode (does not auto-split)
+    assert resp.mode == "text"
+    assert len(resp.blocks) == 1
+    assert resp.blocks[0].block_type == "text"
+    assert resp.blocks[0].text == md_doc
+    assert len(resp.tool_calls) == 1
+    assert resp.tool_calls[0].result_format == "markdown"
+    assert resp.tool_calls[0].result_preview == md_doc

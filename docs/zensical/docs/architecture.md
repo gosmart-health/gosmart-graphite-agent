@@ -120,11 +120,17 @@ patient PHI:
 - In `GOSMART_AGENT_DEV_MODE=true`, an equivalent in-memory store provides a
   seamless fallback when Neo4j is offline.
 
-### 2.5 Mode-Aware Top Response Stage
+### 2.5 Mode-Aware Top Response Stage & Safe Markdown Rendering
 
 Tool outputs returned by downstream MCP servers are automatically inspected by
 `extract_display_blocks()` to synthesize structured `DisplayBlock` payloads
 (`graph` for node/edge topologies rendered via Cytoscape.js, `table` for lists
-of records or status dictionaries), allowing the top response area to punch in
-graphs, tables, or narrative text depending on the active workspace mode
-(`auto`, `text`, `table`, `graph`, or `split`).
+of records, status dictionaries, or GFM Markdown tables, `text` for non-table
+and JSON-wrapped Markdown reports exposed as clickable chips without forcing
+split view, and `json` for formatted JSON payloads).
+
+Assistant messages, expanded Markdown tool-call traces (`result_format:
+"markdown"` with newline-preserving previews up to 2,000 characters), and
+`text` stage blocks are rendered client-side with vendored `marked.js`
+(`v15.0.12`) and strictly sanitized with vendored `DOMPurify` (`v3.2.6`)
+before DOM insertion, keeping user prompts as escaped plain text.

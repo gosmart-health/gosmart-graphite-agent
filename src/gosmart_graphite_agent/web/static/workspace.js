@@ -64,8 +64,18 @@
     feedbackNote: "",
     feedbackSaved: {},
     error: null,
-    statusText: ""
+    statusText: "",
+    scrollToBottomPending: false
   };
+
+  function flushScrollToBottom(vnode) {
+    if (!state.scrollToBottomPending || !vnode || !vnode.dom) return;
+    state.scrollToBottomPending = false;
+    var el = vnode.dom;
+    window.requestAnimationFrame(function () {
+      el.scrollTop = el.scrollHeight;
+    });
+  }
 
   function syncServerSelection() {
     var next = {};
@@ -79,17 +89,105 @@
     state.selectedServers = next;
   }
 
-  function pickLatestVisualBlock(session) {
-    if (!session || !Array.isArray(session.messages)) return null;
-    for (var i = session.messages.length - 1; i >= 0; i--) {
-      var blocks = session.messages[i].blocks || [];
-      for (var j = 0; j < blocks.length; j++) {
-        if (blocks[j].block_type === "graph" || blocks[j].block_type === "table") {
-          return blocks[j];
-        }
+  function pickPreferredVisualBlock(blocks) {
+    if (!Array.isArray(blocks)) return null;
+    for (var i = 0; i < blocks.length; i++) {
+      if (blocks[i].block_type === "graph" || blocks[i].block_type === "table") {
+        return blocks[i];
       }
     }
     return null;
+  }
+
+  function pickLatestVisualBlock(session) {
+    if (!session || !Array.isArray(session.messages)) return null;
+    for (var i = session.messages.length - 1; i >= 0; i--) {
+      var found = pickPreferredVisualBlock(session.messages[i].blocks);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  var ALLOWED_MD_TAGS = [
+    "h1", "h2", "h3", "h4", "h5", "h6",
+    "p", "br", "hr",
+    "ul", "ol", "li",
+    "blockquote", "pre", "code",
+    "strong", "b", "em", "i", "del", "s", "sub", "sup",
+    "a",
+    "table", "thead", "tbody", "tfoot", "tr", "th", "td",
+    "div", "span"
+  ];
+  var ALLOWED_MD_ATTR = ["href", "title", "class", "start", "align", "target", "rel"];
+  var SAFE_URI_RE = /^(?:(?:https?|mailto):|\/|#)/i;
+  var purifierHookInstalled = false;
+
+  function ensurePurifierHook() {
+    var dp = window.DOMPurify;
+    if (purifierHookInstalled || !dp || typeof dp.addHook !== "function") return;
+    dp.addHook("afterSanitizeAttributes", function (node) {
+      if (node.tagName === "A") {
+        var href = node.getAttribute("href") || "";
+        if (!SAFE_URI_RE.test(href.trim())) {
+          node.removeAttribute("href");
+        } else if (/^https?:/i.test(href.trim())) {
+          node.setAttribute("target", "_blank");
+          node.setAttribute("rel", "noopener noreferrer");
+        }
+      }
+    });
+    purifierHookInstalled = true;
+  }
+
+  function looksLikeMarkdown(text) {
+    if (!text || typeof text !== "string") return false;
+    var trimmed = text.trim();
+    if (trimmed.length < 4) return false;
+    if ((trimmed[0] === "{" && trimmed[trimmed.length - 1] === "}") ||
+        (trimmed[0] === "[" && trimmed[trimmed.length - 1] === "]")) {
+      try {
+        JSON.parse(trimmed);
+        return false;
+      } catch (_e) {}
+    }
+    if (/^#{1,6}\s+\S/m.test(trimmed)) return true;
+    if (/^\s*(?:`{3,}|~{3,})/m.test(trimmed)) return true;
+    if (/^\s*>\s+\S/m.test(trimmed)) return true;
+    if (/\|[^\n]+\|\s*\n\s*\|?\s*:?-{3,}:?\s*\|/m.test(trimmed)) return true;
+    if (/\[[^\]]+\]\((?:https?:|mailto:|\/|#)/i.test(trimmed)) return true;
+    var listMatches = trimmed.match(/^\s*(?:[-*+]|\d+\.)\s+\S/gm);
+    if (listMatches && listMatches.length >= 2) return true;
+    if (/(?:\*\*[^*\n]+\*\*|__[^_\n]+__|`[^`\n]+`)/.test(trimmed) && (trimmed.indexOf("\n") !== -1 || (listMatches && listMatches.length >= 1))) {
+      return true;
+    }
+    return false;
+  }
+
+  function renderMarkdown(rawText) {
+    var source = rawText != null ? String(rawText) : "";
+    var markedLib = window.marked;
+    var dp = window.DOMPurify;
+    if (!markedLib || !dp || typeof dp.sanitize !== "function") {
+      return m("div.ag-markdown.ag-markdown-fallback", source);
+    }
+    ensurePurifierHook();
+    var parseFn = typeof markedLib.parse === "function" ? markedLib.parse : markedLib;
+    var rawHtml = parseFn(source, { gfm: true, breaks: true });
+    var safeHtml = dp.sanitize(rawHtml, {
+      ALLOWED_TAGS: ALLOWED_MD_TAGS,
+      ALLOWED_ATTR: ALLOWED_MD_ATTR,
+      ALLOWED_URI_REGEXP: SAFE_URI_RE
+    });
+    return m("div.ag-markdown", m.trust(safeHtml));
+  }
+
+  function formatJsonPayload(payload) {
+    if (typeof payload === "string") return payload;
+    try {
+      return JSON.stringify(payload != null ? payload : {}, null, 2);
+    } catch (_e) {
+      return String(payload);
+    }
   }
 
   function pickLatestBlockOfType(session, blockType) {
@@ -268,14 +366,13 @@
       state.activeSession.messages.push(resp.user_message);
       state.activeSession.messages.push(resp.assistant_message);
 
-      if (resp.blocks && resp.blocks.length > 0) {
-        state.activeBlock = resp.blocks[0];
+      var preferredVisual = pickPreferredVisualBlock(resp.blocks);
+      if (preferredVisual) {
+        state.activeBlock = preferredVisual;
       }
       state.statusText = "Responded via " + resp.provider + "/" + resp.model;
-      return refreshSessions().then(function () {
-        var stream = document.getElementById("ag-chat-stream");
-        if (stream) stream.scrollTop = stream.scrollHeight;
-      });
+      state.scrollToBottomPending = true;
+      return refreshSessions();
     }).catch(function (err) {
       state.error = err.message;
       state.statusText = "";
@@ -481,11 +578,38 @@
     }
     if (!block) return null;
 
-    var isGraph = block.block_type === "graph";
+    var blockType = block.block_type || "table";
+    var isGraph = blockType === "graph";
+    var stageBody;
+    if (blockType === "graph") {
+      stageBody = [
+        m(GraphCanvas, { block: block, layout: state.graphLayout }),
+        state.selectedGraphItem
+          ? m("div.ag-graph-inspector", [
+              m("div.btn-row", { style: "justify-content:space-between;margin-bottom:0.25rem;" }, [
+                m("strong", state.selectedGraphItem.label || state.selectedGraphItem.id),
+                m("button", {
+                  type: "button",
+                  class: "btn btn-ghost btn-xs",
+                  onclick: function () { state.selectedGraphItem = null; }
+                }, "×")
+              ]),
+              m("pre.mono", { style: "margin:0;white-space:pre-wrap;font-size:0.74rem;" }, JSON.stringify(state.selectedGraphItem, null, 2))
+            ])
+          : null
+      ];
+    } else if (blockType === "text") {
+      stageBody = m("div.ag-stage-markdown", renderMarkdown(block.text || ""));
+    } else if (blockType === "json") {
+      stageBody = m("pre.mono.ag-stage-json", formatJsonPayload(block.payload));
+    } else {
+      stageBody = renderTableView(block);
+    }
+
     return m("section.ag-visual-stage", [
       m("div.ag-stage-toolbar", [
         m("div.btn-row", [
-          m("span.pill.pill-info", isGraph ? "GRAPH" : "TABLE"),
+          m("span.pill.pill-info", blockType.toUpperCase()),
           m("strong", { style: "font-size:0.86rem;" }, block.title || "Structured Output")
         ]),
         m("div.btn-row", [
@@ -508,26 +632,7 @@
           }, "Hide Stage")
         ])
       ]),
-      m("div.ag-stage-body", [
-        isGraph
-          ? [
-              m(GraphCanvas, { block: block, layout: state.graphLayout }),
-              state.selectedGraphItem
-                ? m("div.ag-graph-inspector", [
-                    m("div.btn-row", { style: "justify-content:space-between;margin-bottom:0.25rem;" }, [
-                      m("strong", state.selectedGraphItem.label || state.selectedGraphItem.id),
-                      m("button", {
-                        type: "button",
-                        class: "btn btn-ghost btn-xs",
-                        onclick: function () { state.selectedGraphItem = null; }
-                      }, "×")
-                    ]),
-                    m("pre.mono", { style: "margin:0;white-space:pre-wrap;font-size:0.74rem;" }, JSON.stringify(state.selectedGraphItem, null, 2))
-                  ])
-                : null
-            ]
-          : renderTableView(block)
-      ])
+      m("div.ag-stage-body", stageBody)
     ]);
   }
 
@@ -693,7 +798,10 @@
 
   function renderChatStream() {
     var msgs = state.activeSession && Array.isArray(state.activeSession.messages) ? state.activeSession.messages : [];
-    return m("div#ag-chat-stream.ag-chat-stream", [
+    return m("div#ag-chat-stream.ag-chat-stream", {
+      oncreate: flushScrollToBottom,
+      onupdate: flushScrollToBottom
+    }, [
       state.error ? m("div.alert.alert-error", { style: "max-width:920px;width:100%;margin:0 auto;" }, state.error) : null,
       msgs.length === 0
         ? m("div.ag-empty-state", [
@@ -719,7 +827,9 @@
                 m("strong", isUser ? state.user.displayName : "GoSmart Agent"),
                 m("span.mono", !isUser && msg.model ? ((msg.provider || "") + "/" + msg.model) : "")
               ]),
-              m("div.ag-msg-content", msg.content),
+              isUser
+                ? m("div.ag-msg-content", msg.content)
+                : m("div.ag-msg-content.ag-msg-markdown", renderMarkdown(msg.content)),
               frictions.length > 0
                 ? m("div.ag-friction-bar", frictions.map(function (sig) {
                     return m("span.pill.pill-warn", { title: sig.detail }, "MCP friction: " + sig.signal_type.replace(/_/g, " "));
@@ -733,7 +843,9 @@
                         m("span.mono", t.server_name + " · " + t.tool_name),
                         m("span.muted", " (" + t.duration_ms + " ms)")
                       ]),
-                      m("pre.mono", { style: "margin:0.4rem 0 0;white-space:pre-wrap;font-size:0.74rem;" }, t.error || t.result_preview || "")
+                      t.status === "ok" && (t.result_format === "markdown" || (!t.result_format && looksLikeMarkdown(t.result_preview)))
+                        ? m("div.ag-trace-markdown", renderMarkdown(t.result_preview || ""))
+                        : m("pre.mono.ag-trace-pre", t.error || t.result_preview || "")
                     ]);
                   }))
                 : null,
