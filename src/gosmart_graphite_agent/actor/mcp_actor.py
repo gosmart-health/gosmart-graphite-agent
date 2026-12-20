@@ -103,6 +103,16 @@ async def _open_mcp_session(
     raise ValueError(f"Unsupported MCP transport '{server.transport}' for server '{server.name}'.")
 
 
+def _item_mime_type(item: Any) -> str:
+    """Extract lowercase MIME type from an MCP content item or embedded resource, if present."""
+    mime = getattr(item, "mimeType", None) or getattr(item, "mime_type", None)
+    if not mime:
+        resource = getattr(item, "resource", None)
+        if resource is not None:
+            mime = getattr(resource, "mimeType", None) or getattr(resource, "mime_type", None)
+    return str(mime).strip().lower() if mime else ""
+
+
 def _extract_tool_result_payload(call_result: Any) -> Tuple[Any, bool]:
     """Normalize an MCP CallToolResult into a JSON-friendly payload plus is_error flag."""
     is_error = bool(getattr(call_result, "isError", False))
@@ -115,6 +125,11 @@ def _extract_tool_result_payload(call_result: Any) -> Tuple[Any, bool]:
     other: List[Any] = []
     for item in content_items:
         text = getattr(item, "text", None)
+        if not isinstance(text, str):
+            resource = getattr(item, "resource", None)
+            res_text = getattr(resource, "text", None) if resource is not None else None
+            if isinstance(res_text, str):
+                text = res_text
         if isinstance(text, str):
             texts.append(text)
         elif hasattr(item, "model_dump"):
@@ -138,6 +153,20 @@ def _extract_tool_result_payload(call_result: Any) -> Tuple[Any, bool]:
         return {"text": "\n".join(texts), "items": other}, is_error
 
     return {"ok": not is_error}, is_error
+
+
+def _detect_result_format(call_result: Any, payload: Any) -> Optional[str]:
+    """Detect explicit MCP format hints ('markdown' or 'json') from CallToolResult metadata and payload."""
+    if getattr(call_result, "structuredContent", None) is not None:
+        return "json"
+    content_items = getattr(call_result, "content", None) or []
+    for item in content_items:
+        mime = _item_mime_type(item)
+        if "markdown" in mime or mime in {"text/x-markdown", "text/md"}:
+            return "markdown"
+    if isinstance(payload, (dict, list)):
+        return "json"
+    return None
 
 
 class MCPClientActor(pykka.ThreadingActor):
@@ -246,10 +275,12 @@ class MCPClientActor(pykka.ThreadingActor):
                     timeout=timeout,
                 )
             payload, is_error = _extract_tool_result_payload(result)
+            result_format = _detect_result_format(result, payload)
             duration_ms = round((time.perf_counter() - started) * 1000, 2)
             return {
                 "ok": not is_error,
                 "payload": payload,
+                "result_format": result_format,
                 "duration_ms": duration_ms,
                 "error": str(payload) if is_error else None,
             }

@@ -15,7 +15,7 @@
   - Users can create, switch, delete individual sessions, or clear all their history. Clearing performs an **auditable soft-delete** (`Action = 'DELETE'`) to preserve legal/audit evidence while de-cluttering the UI.
 - **Antigravity-Style 3-Pane Workspace UI**:
   - **Left Sidebar**: Per-user conversation history (with clear controls) and Configuration panel (active LLM badge, display mode selector, connected MCP server status & tool toggles, user profile, theme toggle, logout).
-  - **Top Response Area**: Mode-aware canvas supporting narrative text/markdown, MCP tool-call traces, structured data tables, and interactive Cytoscape.js graph displays.
+  - **Top Response Area**: Mode-aware canvas supporting safely rendered GFM Markdown (via vendored `marked.js` v15.0.12 + `DOMPurify` v3.2.6), Markdown-aware MCP tool-call traces, structured data tables, formatted JSON blocks, and interactive Cytoscape.js graph displays.
   - **Bottom Chat Composer**: Docked prompt bar with quick-action chips and live send/clear controls.
 
 ## Quick Start

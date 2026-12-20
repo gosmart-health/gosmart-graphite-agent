@@ -140,6 +140,8 @@ def test_login_flow_workspace_and_logout(test_client: TestClient) -> None:
     assert "ag-clear-dialog" in ws.text
     assert "cytoscape.min.js" in ws.text
     assert "mithril.min.js" in ws.text
+    assert "marked.min.js" in ws.text
+    assert "dompurify.min.js" in ws.text
 
     # Logout clears cookie
     ws_csrf = _extract_csrf(ws.text)

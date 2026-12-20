@@ -23,7 +23,12 @@ from gosmart_graphite_agent.model.chat import (
     DisplayMode,
     FrictionSignal,
 )
-from gosmart_graphite_agent.model.mcp_registry import MCPServerStatus, MCPToolCallTrace, MCPToolDescriptor
+from gosmart_graphite_agent.model.mcp_registry import (
+    MCPResultFormat,
+    MCPServerStatus,
+    MCPToolCallTrace,
+    MCPToolDescriptor,
+)
 from gosmart_graphite_agent.service.mcp_registry_service import MCPRegistryService, mcp_registry_service
 from gosmart_graphite_agent.service.session_service import SessionService, session_service
 
@@ -98,19 +103,113 @@ def _build_genkit_instance(settings: Settings) -> Tuple[Genkit, str, str, str]:
     return Genkit(plugins=[plugin]), provider, raw_model, model_ref
 
 
-def _preview_payload(payload: Any, max_len: int = 280) -> str:
-    try:
-        text = payload if isinstance(payload, str) else json.dumps(payload, default=str)
-    except Exception:
-        text = str(payload)
-    cleaned = " ".join(text.split())
-    return cleaned if len(cleaned) <= max_len else f"{cleaned[: max_len - 1]}…"
+def _preview_payload(payload: Any, max_len: int = 2000) -> str:
+    """Format an MCP tool payload for trace preview while preserving Markdown newlines."""
+    if isinstance(payload, str):
+        text = payload.replace("\r\n", "\n").replace("\r", "\n").strip()
+    else:
+        try:
+            text = json.dumps(payload, indent=2, default=str)
+        except Exception:
+            text = str(payload)
+        text = text.strip()
+    return text if len(text) <= max_len else f"{text[: max_len - 1]}…"
 
 
 _MD_SEP_CELL_RE = re.compile(r"^:?-{3,}:?$")
 _MD_HEADING_RE = re.compile(r"^#{1,6}\s+(.+?)\s*#*$")
 _MD_BOLD_LABEL_RE = re.compile(r"^\*\*(.+?)\*\*:?$")
 _MD_FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
+_MD_LIST_ITEM_RE = re.compile(r"^\s*(?:[-*+]|\d+\.)\s+\S")
+_MD_BLOCKQUOTE_RE = re.compile(r"^\s*>\s+\S")
+_MD_LINK_RE = re.compile(r"\[[^\]]+\]\((?:https?:|mailto:|/|#)[^)\s]+\)")
+_MD_STRONG_OR_CODE_RE = re.compile(r"(?:\*\*[^*\n]+\*\*|__[^_\n]+__|`[^`\n]+`)")
+_MD_WRAPPER_META_KEYS = frozenset({"title", "format", "mime_type", "mimeType"})
+_MD_EXPLICIT_KEYS = ("markdown", "md")
+_MD_TEXT_KEYS = ("text", "content")
+
+
+def looks_like_markdown(text: str) -> bool:
+    """Return True if ``text`` appears to contain Markdown formatting beyond plain text."""
+    if not text or not isinstance(text, str):
+        return False
+    stripped = text.strip()
+    if len(stripped) < 4:
+        return False
+    if (stripped.startswith("{") and stripped.endswith("}")) or (stripped.startswith("[") and stripped.endswith("]")):
+        try:
+            json.loads(stripped)
+            return False
+        except json.JSONDecodeError:
+            pass
+
+    if _parse_markdown_tables(stripped):
+        return True
+
+    lines = stripped.splitlines()
+    list_items = 0
+    for line in lines:
+        if _MD_HEADING_RE.match(line):
+            return True
+        if _MD_FENCE_RE.match(line):
+            return True
+        if _MD_BLOCKQUOTE_RE.match(line):
+            return True
+        if _MD_LIST_ITEM_RE.match(line):
+            list_items += 1
+            if list_items >= 2:
+                return True
+
+    if _MD_LINK_RE.search(stripped):
+        return True
+
+    if _MD_STRONG_OR_CODE_RE.search(stripped) and (len(lines) >= 2 or list_items >= 1):
+        return True
+
+    return False
+
+
+def _extract_markdown_wrapper(payload: Dict[str, Any]) -> Optional[Tuple[Optional[str], str]]:
+    """Extract ``(optional_title, markdown_text)`` from wrapper dicts holding Markdown content."""
+    if not payload:
+        return None
+    raw_title = payload.get("title")
+    wrapper_title = raw_title.strip() if isinstance(raw_title, str) and raw_title.strip() else None
+    keys = set(payload.keys())
+
+    for key in _MD_EXPLICIT_KEYS:
+        val = payload.get(key)
+        if isinstance(val, str) and val.strip() and keys <= ({key} | _MD_WRAPPER_META_KEYS):
+            return wrapper_title, val.replace("\r\n", "\n").replace("\r", "\n").strip()
+
+    for key in _MD_TEXT_KEYS:
+        val = payload.get(key)
+        if (
+            isinstance(val, str)
+            and val.strip()
+            and keys <= ({key} | _MD_WRAPPER_META_KEYS)
+            and looks_like_markdown(val)
+        ):
+            return wrapper_title, val.replace("\r\n", "\n").replace("\r", "\n").strip()
+
+    return None
+
+
+def _infer_result_format(payload: Any, explicit_format: Optional[str] = None) -> MCPResultFormat:
+    """Resolve trace preview format ('markdown', 'json', or 'plain') for an MCP tool payload."""
+    if explicit_format == "markdown":
+        return "markdown"
+    if isinstance(payload, dict):
+        if _extract_markdown_wrapper(payload) is not None:
+            return "markdown"
+        return "json"
+    if isinstance(payload, list):
+        return "json"
+    if isinstance(payload, str) and looks_like_markdown(payload):
+        return "markdown"
+    if explicit_format == "json":
+        return "json"
+    return "plain"
 
 
 def _split_markdown_table_row(line: str) -> List[str]:
@@ -286,6 +385,26 @@ def extract_display_blocks(
             blocks.append(DisplayBlock(block_type="table", title=title, columns=columns, rows=flat_rows))
             continue
 
+        # 2b. JSON-wrapped Markdown payload: {"markdown": "..."} or {"text": "# Report\n..."}
+        if isinstance(payload, dict):
+            md_wrapped = _extract_markdown_wrapper(payload)
+            if md_wrapped is not None:
+                wrapper_title, md_text = md_wrapped
+                block_base_title = f"{title} — {wrapper_title}" if wrapper_title else title
+                md_tables = _parse_markdown_tables(md_text)
+                if md_tables:
+                    for idx, (tbl_title, columns, rows) in enumerate(md_tables):
+                        if tbl_title:
+                            block_title = f"{block_base_title} — {tbl_title}"
+                        elif len(md_tables) > 1:
+                            block_title = f"{block_base_title} (Table {idx + 1})"
+                        else:
+                            block_title = block_base_title
+                        blocks.append(DisplayBlock(block_type="table", title=block_title, columns=columns, rows=rows))
+                else:
+                    blocks.append(DisplayBlock(block_type="text", title=block_base_title, text=md_text))
+                continue
+
         # 3. Flat key/value status dictionary -> 2-column summary table
         if isinstance(payload, dict) and payload:
             kv_rows = [
@@ -305,17 +424,21 @@ def extract_display_blocks(
             )
             continue
 
-        # 4. Plain-text / Markdown table returned by an MCP tool
+        # 4. Plain-text / Markdown returned by an MCP tool
         if isinstance(payload, str):
             md_tables = _parse_markdown_tables(payload)
-            for idx, (tbl_title, columns, rows) in enumerate(md_tables):
-                if tbl_title:
-                    block_title = f"{title} — {tbl_title}"
-                elif len(md_tables) > 1:
-                    block_title = f"{title} (Table {idx + 1})"
-                else:
-                    block_title = title
-                blocks.append(DisplayBlock(block_type="table", title=block_title, columns=columns, rows=rows))
+            if md_tables:
+                for idx, (tbl_title, columns, rows) in enumerate(md_tables):
+                    if tbl_title:
+                        block_title = f"{title} — {tbl_title}"
+                    elif len(md_tables) > 1:
+                        block_title = f"{title} (Table {idx + 1})"
+                    else:
+                        block_title = title
+                    blocks.append(DisplayBlock(block_type="table", title=block_title, columns=columns, rows=rows))
+            elif looks_like_markdown(payload):
+                normalized_md = payload.replace("\r\n", "\n").replace("\r", "\n").strip()
+                blocks.append(DisplayBlock(block_type="text", title=title, text=normalized_md))
 
     # 5. Fallback: Markdown table in assistant reply_text when no table block was extracted from tool_results
     if reply_text and not any(b.block_type == "table" for b in blocks):
@@ -575,6 +698,12 @@ class AgentChatService:
             )
             ok = bool(outcome.get("ok"))
             payload = outcome.get("payload")
+            result_format = _infer_result_format(payload, outcome.get("result_format")) if ok else None
+            preview_source = payload
+            if ok and isinstance(payload, dict):
+                wrapped_md = _extract_markdown_wrapper(payload)
+                if wrapped_md is not None:
+                    preview_source = wrapped_md[1]
             trace = MCPToolCallTrace(
                 server_name=server_name,
                 tool_name=tool_name,
@@ -582,7 +711,8 @@ class AgentChatService:
                 arguments=arguments,
                 status="ok" if ok else "error",
                 duration_ms=float(outcome.get("duration_ms") or 0.0),
-                result_preview=_preview_payload(payload) if ok else None,
+                result_preview=_preview_payload(preview_source) if ok else None,
+                result_format=result_format,
                 error=str(outcome.get("error")) if not ok else None,
             )
             tool_traces.append(trace)
