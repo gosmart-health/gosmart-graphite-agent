@@ -598,7 +598,11 @@ class AgentChatService:
         "4. Safe Administration: Before executing destructive or state-changing administrative operations, "
         "summarize the target MCP server, tool, and parameters and ask for confirmation unless the user "
         "explicitly instructed immediate execution.\n"
-        "5. Concise Output: Keep responses clear, structured, and actionable for system administrators and developers."
+        "5. Concise Output: Keep responses clear, structured, and actionable for system administrators "
+        "and developers.\n"
+        "6. Tabular Completeness: When presenting entity listings (e.g., Patients, Studies, Series, Instances, "
+        "Configurations), prefer dedicated MCP listing tools over custom Cypher queries. Preserve every column "
+        "and field returned by the MCP tool—do not silently omit columns to make a table shorter."
     )
 
     def __init__(

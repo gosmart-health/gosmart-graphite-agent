@@ -167,27 +167,6 @@ def _extract_tool_result_payload(call_result: Any) -> Tuple[Any, bool]:
             return parsed_items, is_error
         return "\n".join(texts), is_error
 
-    if texts and not other:
-        parsed_items: List[Any] = []
-        all_json_dicts = True
-        for raw in texts:
-            stripped = raw.strip()
-            if not stripped.startswith("{"):
-                all_json_dicts = False
-                break
-            try:
-                obj = json.loads(stripped)
-            except json.JSONDecodeError:
-                all_json_dicts = False
-                break
-            if not isinstance(obj, dict):
-                all_json_dicts = False
-                break
-            parsed_items.append(obj)
-        if all_json_dicts and parsed_items:
-            return parsed_items, is_error
-        return "\n".join(texts), is_error
-
     if texts or other:
         return {"text": "\n".join(texts), "items": other}, is_error
 
