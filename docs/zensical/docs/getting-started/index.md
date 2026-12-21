@@ -72,6 +72,9 @@ cp mcp_servers.example.json mcp_servers.json
 uv run gosmart-graphite-agent
 # or:
 uv run gosmart-agent serve
+# or via the convenience scripts:
+./start.sh        # Linux / macOS
+./start.ps1       # Windows (PowerShell)
 ```
 
 Then open <http://127.0.0.1:8087/login> and sign in using a `gosmart-graphite`
@@ -145,6 +148,8 @@ gosmart-graphite-agent/
 ├── pyproject.toml                       # Project metadata, dependencies, Ruff & Pytest config
 ├── .env.example                         # Sample GOSMART_AGENT_* configuration
 ├── mcp_servers.example.json             # Example multi-MCP registry
+├── start.sh                             # Convenience launcher (Bash)
+├── start.ps1                            # Convenience launcher (PowerShell)
 ├── src/
 │   └── gosmart_graphite_agent/          # Importable package (src layout)
 │       ├── __init__.py                  # Package metadata & __version__

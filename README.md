@@ -32,6 +32,9 @@ cp mcp_servers.example.json mcp_servers.json
 uv run gosmart-graphite-agent
 # or:
 uv run gosmart-agent serve
+# or via the convenience scripts:
+./start.sh        # Linux / macOS
+./start.ps1       # Windows (PowerShell)
 ```
 
 Then open `http://127.0.0.1:8087/login` and sign in using a `gosmart-graphite` account (username or email + password).
