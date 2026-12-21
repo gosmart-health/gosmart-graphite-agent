@@ -617,3 +617,90 @@ def test_agent_chat_service_propagates_markdown_result_format(tmp_path: Path) ->
     assert len(resp.tool_calls) == 1
     assert resp.tool_calls[0].result_format == "markdown"
     assert resp.tool_calls[0].result_preview == md_doc
+
+
+def test_extract_display_blocks_unwraps_result_and_series_instances() -> None:
+    from gosmart_graphite_agent.model.mcp_registry import MCPToolCallTrace
+
+    def _trace(tool_name: str) -> MCPToolCallTrace:
+        return MCPToolCallTrace(
+            server_name="gosmart-graphite",
+            tool_name=tool_name,
+            qualified_name=f"gosmart-graphite__{tool_name}",
+            status="ok",
+        )
+
+    # 1. MCP SDK {"result": [...]} envelope for list_patients
+    patients = [
+        {
+            "patient_id": "PT-1",
+            "patient_name": "DOE^JANE",
+            "patient_birth_date": "19800101",
+            "patient_sex": "F",
+            "groups": ["GoSmart Health"],
+            "study_count": 2,
+        }
+    ]
+    p_blocks = extract_display_blocks([(_trace("list_patients"), {"result": patients})])
+    assert len(p_blocks) == 1
+    assert p_blocks[0].block_type == "table"
+    assert p_blocks[0].title == "gosmart-graphite · list_patients"
+    assert p_blocks[0].columns == [
+        "patient_id",
+        "patient_name",
+        "patient_birth_date",
+        "patient_sex",
+        "groups",
+        "study_count",
+    ]
+    assert p_blocks[0].rows[0]["groups"] == '["GoSmart Health"]'
+
+    # 2. MCP SDK {"result": {"series": [...], "count": 1}} envelope
+    s_blocks = extract_display_blocks(
+        [
+            (
+                _trace("list_series"),
+                {"result": {"series": [{"series_instance_uid": "2.25.2", "modality": "MR"}], "count": 1}},
+            )
+        ]
+    )
+    assert len(s_blocks) == 1
+    assert s_blocks[0].block_type == "table"
+    assert s_blocks[0].columns == ["series_instance_uid", "modality"]
+
+    # 3. MCP SDK {"result": {"instances": [...], "count": 1}} envelope
+    i_blocks = extract_display_blocks(
+        [(_trace("list_instances"), {"result": {"instances": [{"sop_instance_uid": "2.25.3"}], "count": 1}})]
+    )
+    assert len(i_blocks) == 1
+    assert i_blocks[0].block_type == "table"
+    assert i_blocks[0].columns == ["sop_instance_uid"]
+
+
+def test_extract_tool_result_payload_multi_text_json_dicts() -> None:
+    from types import SimpleNamespace
+
+    from gosmart_graphite_agent.actor.mcp_actor import _extract_tool_result_payload
+
+    call_result = SimpleNamespace(
+        isError=False,
+        structuredContent=None,
+        content=[
+            SimpleNamespace(text='{"patient_id": "PT-1", "patient_sex": "F"}'),
+            SimpleNamespace(text='{"patient_id": "PT-2", "patient_sex": "M"}'),
+        ],
+    )
+    payload, is_error = _extract_tool_result_payload(call_result)
+    assert not is_error
+    assert payload == [
+        {"patient_id": "PT-1", "patient_sex": "F"},
+        {"patient_id": "PT-2", "patient_sex": "M"},
+    ]
+
+    plain_result = SimpleNamespace(
+        isError=False,
+        structuredContent=None,
+        content=[SimpleNamespace(text="line one"), SimpleNamespace(text="line two")],
+    )
+    plain_payload, _ = _extract_tool_result_payload(plain_result)
+    assert plain_payload == "line one\nline two"
