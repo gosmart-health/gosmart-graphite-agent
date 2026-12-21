@@ -341,6 +341,12 @@ def extract_display_blocks(
             continue
         title = f"{trace.server_name} · {trace.tool_name}"
 
+        # 0. Unwrap MCP SDK single-key {"result": ...} envelope
+        if isinstance(payload, dict) and set(payload.keys()) == {"result"}:
+            payload = payload["result"]
+            if payload is None:
+                continue
+
         # 1. Explicit graph payload: {"nodes": [...], "edges": [...]}
         if isinstance(payload, dict) and isinstance(payload.get("nodes"), list):
             raw_nodes = payload.get("nodes") or []
@@ -360,7 +366,18 @@ def extract_display_blocks(
         if isinstance(payload, list) and payload and all(isinstance(x, dict) for x in payload):
             rows_candidate = payload
         elif isinstance(payload, dict):
-            for key in ("items", "rows", "results", "hits", "records", "servers", "studies", "patients"):
+            for key in (
+                "items",
+                "rows",
+                "results",
+                "hits",
+                "records",
+                "servers",
+                "studies",
+                "series",
+                "instances",
+                "patients",
+            ):
                 val = payload.get(key)
                 if isinstance(val, list) and val and all(isinstance(x, dict) for x in val):
                     rows_candidate = val
@@ -369,7 +386,7 @@ def extract_display_blocks(
         if rows_candidate is not None:
             columns: List[str] = []
             seen_cols: set[str] = set()
-            for row in rows_candidate[:50]:
+            for row in rows_candidate[:100]:
                 for k in row.keys():
                     col = str(k)
                     if col not in seen_cols:
@@ -581,7 +598,11 @@ class AgentChatService:
         "4. Safe Administration: Before executing destructive or state-changing administrative operations, "
         "summarize the target MCP server, tool, and parameters and ask for confirmation unless the user "
         "explicitly instructed immediate execution.\n"
-        "5. Concise Output: Keep responses clear, structured, and actionable for system administrators and developers."
+        "5. Concise Output: Keep responses clear, structured, and actionable for system administrators "
+        "and developers.\n"
+        "6. Tabular Completeness: When presenting entity listings (e.g., Patients, Studies, Series, Instances, "
+        "Configurations), prefer dedicated MCP listing tools over custom Cypher queries. Preserve every column "
+        "and field returned by the MCP tool—do not silently omit columns to make a table shorter."
     )
 
     def __init__(
