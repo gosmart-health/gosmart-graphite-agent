@@ -64,6 +64,7 @@
     feedbackNote: "",
     feedbackSaved: {},
     error: null,
+    warnings: [],
     statusText: "",
     scrollToBottomPending: false
   };
@@ -216,9 +217,32 @@
         window.location.href = "/login?next=/workspace";
         return Promise.reject(new Error("Session expired"));
       }
-      return resp.json().catch(function () { return {}; }).then(function (data) {
+      return resp.text().then(function (rawText) {
+        var data = {};
+        if (rawText) {
+          try {
+            data = JSON.parse(rawText);
+          } catch (_e) {
+            data = {};
+          }
+        }
         if (!resp.ok) {
-          throw new Error(data.detail || ("Request failed (" + resp.status + ")"));
+          var detail = data && data.detail;
+          var message = "";
+          if (typeof detail === "string" && detail.trim()) {
+            message = detail.trim();
+          } else if (Array.isArray(detail) && detail.length > 0) {
+            message = detail.map(function (item) {
+              if (typeof item === "string") return item;
+              if (item && item.msg) return item.msg;
+              try { return JSON.stringify(item); } catch (_e) { return String(item); }
+            }).join("; ");
+          } else if (detail && typeof detail === "object") {
+            try { message = JSON.stringify(detail); } catch (_e) { message = String(detail); }
+          } else if (rawText && rawText.trim()) {
+            message = rawText.trim().slice(0, 400);
+          }
+          throw new Error(message || ("Request failed (" + resp.status + ")"));
         }
         return data;
       });
@@ -234,6 +258,7 @@
 
   function selectSession(sessionId) {
     state.error = null;
+    state.warnings = [];
     return apiFetch("/sessions/" + encodeURIComponent(sessionId)).then(function (detail) {
       state.activeSession = detail;
       state.activeBlock = pickLatestVisualBlock(detail);
@@ -339,6 +364,7 @@
 
     state.sending = true;
     state.error = null;
+    state.warnings = [];
     state.statusText = "Running Genkit (" + state.inference.provider + "/" + state.inference.model + ")...";
     state.draft = "";
     m.redraw();
@@ -370,6 +396,7 @@
       if (preferredVisual) {
         state.activeBlock = preferredVisual;
       }
+      state.warnings = Array.isArray(resp.warnings) ? resp.warnings.filter(Boolean) : [];
       state.statusText = "Responded via " + resp.provider + "/" + resp.model;
       state.scrollToBottomPending = true;
       return refreshSessions();
@@ -802,7 +829,6 @@
       oncreate: flushScrollToBottom,
       onupdate: flushScrollToBottom
     }, [
-      state.error ? m("div.alert.alert-error", { style: "max-width:920px;width:100%;margin:0 auto;" }, state.error) : null,
       msgs.length === 0
         ? m("div.ag-empty-state", [
             m("h2", { style: "margin-bottom:0.35rem;" }, "GoSmart.Health Graphite Agent"),
@@ -837,7 +863,7 @@
                 : null,
               traces.length > 0
                 ? m("div.ag-tool-traces", traces.map(function (t) {
-                    return m("details.ag-tool-trace", [
+                    return m("details.ag-tool-trace", { open: t.status === "error" }, [
                       m("summary", [
                         m("span", { class: "pill " + (t.status === "ok" ? "pill-ok" : "pill-err"), style: "margin-right:0.4rem;" }, t.status.toUpperCase()),
                         m("span.mono", t.server_name + " · " + t.tool_name),
@@ -943,6 +969,31 @@
               m("a", { href: "/docs", class: "btn btn-ghost btn-xs" }, "API Docs")
             ])
           ]),
+
+          state.error
+            ? m("div.alert.alert-error", { role: "alert", style: "margin:0.5rem 1rem 0;display:flex;align-items:flex-start;justify-content:space-between;gap:0.75rem;" }, [
+                m("span", { style: "word-break:break-word;" }, state.error),
+                m("button", {
+                  type: "button",
+                  class: "btn btn-ghost btn-xs",
+                  "aria-label": "Dismiss error",
+                  onclick: function () { state.error = null; }
+                }, "×")
+              ])
+            : null,
+          Array.isArray(state.warnings) && state.warnings.length > 0
+            ? m("div.alert", { role: "status", style: "margin:0.5rem 1rem 0;display:flex;align-items:flex-start;justify-content:space-between;gap:0.75rem;border:1px solid #d97706;background:rgba(217,119,6,0.08);" }, [
+                m("div", { style: "display:flex;flex-direction:column;gap:0.2rem;word-break:break-word;font-size:0.84rem;" },
+                  state.warnings.map(function (w) { return m("span", w); })
+                ),
+                m("button", {
+                  type: "button",
+                  class: "btn btn-ghost btn-xs",
+                  "aria-label": "Dismiss warnings",
+                  onclick: function () { state.warnings = []; }
+                }, "×")
+              ])
+            : null,
 
           m("div", { class: responseClass }, [
             showStage ? renderVisualStage(effectiveMode) : null,

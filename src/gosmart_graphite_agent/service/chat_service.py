@@ -377,6 +377,10 @@ def extract_display_blocks(
                 "series",
                 "instances",
                 "patients",
+                "imaging_studies",
+                "diagnostic_reports",
+                "observations",
+                "conditions",
             ):
                 val = payload.get(key)
                 if isinstance(val, list) and val and all(isinstance(x, dict) for x in val):
@@ -601,8 +605,10 @@ class AgentChatService:
         "5. Concise Output: Keep responses clear, structured, and actionable for system administrators "
         "and developers.\n"
         "6. Tabular Completeness: When presenting entity listings (e.g., Patients, Studies, Series, Instances, "
-        "Configurations), prefer dedicated MCP listing tools over custom Cypher queries. Preserve every column "
-        "and field returned by the MCP tool—do not silently omit columns to make a table shorter."
+        "ImagingStudies, DiagnosticReports, Observations, Conditions, Configurations), prefer dedicated MCP "
+        "listing tools (including accession-number lookups via list_imaging_studies / list_imaging_study_*) "
+        "over custom Cypher queries. Preserve every column and field returned by the MCP tool—do not silently "
+        "omit columns to make a table shorter."
     )
 
     def __init__(
@@ -640,8 +646,7 @@ class AgentChatService:
         offline_servers = [s.name for s in server_statuses if s.enabled and s.status == "UNREACHABLE"]
         if tools:
             tool_lines = [
-                f"- {t.qualified_name} ({t.server_name}/{t.tool_name}): {t.description or 'MCP tool'}"
-                for t in tools[:40]
+                f"- {t.qualified_name} ({t.server_name}/{t.tool_name}): {t.description or 'MCP tool'}" for t in tools
             ]
             sections.append(
                 "### Connected MCP Tools (Prefer calling these over general LLM knowledge)\n" + "\n".join(tool_lines)
@@ -739,7 +744,9 @@ class AgentChatService:
             tool_traces.append(trace)
             tool_results.append((trace, payload))
             if not ok:
-                return {"error": trace.error or "MCP tool execution failed"}
+                err_text = trace.error or "MCP tool execution failed"
+                warnings.append(f"MCP tool '{server_name} · {tool_name}' failed: {err_text}")
+                return {"error": err_text}
             return payload
 
         # 4. Invoke Genkit LLM (or injectable test generator)

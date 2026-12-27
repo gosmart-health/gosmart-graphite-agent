@@ -704,3 +704,109 @@ def test_extract_tool_result_payload_multi_text_json_dicts() -> None:
     )
     plain_payload, _ = _extract_tool_result_payload(plain_result)
     assert plain_payload == "line one\nline two"
+
+
+def test_build_prompt_lists_all_tools_without_truncation() -> None:
+    tools = [
+        MCPToolDescriptor(
+            qualified_name=f"srv__tool_{i:02d}",
+            server_name="srv",
+            tool_name=f"tool_{i:02d}",
+            description=f"Tool {i:02d}",
+        )
+        for i in range(55)
+    ]
+    prompt = AgentChatService._build_prompt("list conditions", [], tools)
+    assert "srv__tool_00" in prompt
+    assert "srv__tool_40" in prompt
+    assert "srv__tool_54" in prompt
+
+
+def test_extract_display_blocks_handles_fhir_entity_keys() -> None:
+    from gosmart_graphite_agent.model.mcp_registry import MCPToolCallTrace
+
+    def _trace(name: str) -> MCPToolCallTrace:
+        return MCPToolCallTrace(
+            server_name="gosmart-graphite",
+            tool_name=name,
+            qualified_name=f"gosmart-graphite__{name}",
+            status="ok",
+        )
+
+    for key, tool_name, col in (
+        ("imaging_studies", "list_imaging_studies", "study_uid"),
+        ("diagnostic_reports", "list_imaging_study_diagnostic_reports", "resource_id"),
+        ("observations", "list_imaging_study_observations", "resource_id"),
+        ("conditions", "list_imaging_study_conditions", "resource_id"),
+    ):
+        blocks = extract_display_blocks([(_trace(tool_name), {"result": {key: [{col: "val-1"}], "count": 1}})])
+        assert len(blocks) == 1
+        assert blocks[0].block_type == "table"
+        assert blocks[0].columns == [col]
+
+
+def test_agent_chat_service_populates_warnings_on_mcp_tool_error(tmp_path: Path) -> None:
+    mcp_file = tmp_path / "mcp_servers.json"
+    mcp_file.write_text(
+        json.dumps({"mcpServers": {"gosmart-graphite": {"url": "http://127.0.0.1:8086/mcp"}}}),
+        encoding="utf-8",
+    )
+    cfg = Settings(
+        _env_file=None,
+        INFERENCE_PROVIDER="googleai",
+        INFERENCE_MODEL="gemini-3.1-flash-lite",
+        MCP_HOME_DIR=str(tmp_path / "no_home"),
+        MCP_LOCAL_DIR=str(tmp_path / "no_local"),
+        MCP_CONFIG_PATH=str(mcp_file),
+    )
+
+    def _discover(server: MCPServerConfig, _timeout: float, _jwt: str | None) -> MCPServerStatus:
+        return MCPServerStatus(
+            name=server.name,
+            transport=server.transport,
+            enabled=True,
+            status="CONNECTED",
+            endpoint=server.endpoint_label,
+            tool_count=1,
+            tools=[
+                MCPToolDescriptor(
+                    qualified_name="gosmart-graphite__list_imaging_study_conditions",
+                    server_name="gosmart-graphite",
+                    tool_name="list_imaging_study_conditions",
+                    description="List conditions for an ImagingStudy",
+                )
+            ],
+        )
+
+    def _call(
+        _server: MCPServerConfig,
+        _tool_name: str,
+        _args: Dict[str, Any],
+        _timeout: float,
+        _jwt: str | None,
+    ) -> Dict[str, Any]:
+        return {"ok": False, "duration_ms": 5.0, "payload": None, "error": "ImagingStudy not found"}
+
+    registry = MCPRegistryService(settings=cfg, discover_fn=_discover, call_fn=_call)
+    asyncio.run(registry.refresh_all())
+    sessions = SessionService(settings=cfg, use_memory_fallback=True)
+
+    async def _fake_generate(_system: str, _prompt: str, _tools, exec_tool) -> str:
+        await exec_tool("gosmart-graphite", "list_imaging_study_conditions", {"accession_number": "MISSING"})
+        return "No matching ImagingStudy was found."
+
+    chat_svc = AgentChatService(
+        settings=cfg,
+        mcp_registry=registry,
+        sessions=sessions,
+        generate_fn=_fake_generate,
+    )
+    resp = asyncio.run(
+        chat_svc.chat(
+            ChatTurnRequest(message="list conditions for MISSING", mode="auto"),
+            user={"id": "u-admin", "primary_email": "admin@gosmart.health", "display_name": "Admin"},
+        )
+    )
+    assert len(resp.warnings) == 1
+    assert "list_imaging_study_conditions" in resp.warnings[0]
+    assert "ImagingStudy not found" in resp.warnings[0]
